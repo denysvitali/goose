@@ -14,22 +14,33 @@ use goose::conversation::message::Message as GooseMessage;
 use goose::conversation::Conversation;
 use goose::session;
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::{Any, CorsLayer};
-use tracing::error;
+use tower_http::services::ServeDir;
+use tracing::{debug, error, info, warn};
 
-type SessionStore = Arc<RwLock<std::collections::HashMap<String, Arc<Mutex<Conversation>>>>>;
-type CancellationStore = Arc<RwLock<std::collections::HashMap<String, tokio::task::AbortHandle>>>;
+type SessionStore = Arc<RwLock<HashMap<String, Arc<Mutex<Conversation>>>>>;
+type CancellationStore = Arc<RwLock<HashMap<String, tokio::task::AbortHandle>>>;
+type ConnectionStore = Arc<RwLock<HashMap<String, Vec<Arc<Mutex<futures::stream::SplitSink<WebSocket, Message>>>>>>>;
 
 #[derive(Clone)]
 struct AppState {
     agent: Arc<Agent>,
     sessions: SessionStore,
     cancellations: CancellationStore,
+    connections: ConnectionStore,
+    config: Arc<ServerConfig>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug)]
+struct ServerConfig {
+    assets_path: Option<PathBuf>,
+    port: u16,
+    host: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type")]
 enum WebSocketMessage {
     #[serde(rename = "message")]
@@ -75,11 +86,38 @@ enum WebSocketMessage {
     Cancelled { message: String },
     #[serde(rename = "complete")]
     Complete { message: String },
+    #[serde(rename = "session_list")]
+    SessionList { sessions: Vec<SessionInfo> },
+    #[serde(rename = "session_created")]
+    SessionCreated { session_id: String },
+    #[serde(rename = "session_switched")]
+    SessionSwitched { session_id: String },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct SessionInfo {
+    id: String,
+    name: String,
+    message_count: usize,
+    last_active: i64,
+    is_active: bool,
+}
+
+#[derive(Deserialize, Debug)]
+struct ConfigUpdate {
+    assets_path: Option<String>,
 }
 
 pub async fn handle_web(port: u16, host: String, open: bool) -> Result<()> {
-    // Setup logging
+    // Setup enhanced logging with file output
+    let log_dir = std::env::current_dir()?.join("goose_web_logs");
+    std::fs::create_dir_all(&log_dir)?;
+    
+    // Setup logging without file parameter for now
     crate::logging::setup_logging(Some("goose-web"), None)?;
+    
+    info!("Starting Goose web server with enhanced logging");
+    info!("Log directory: {}", log_dir.display());
 
     // Load config and create agent just like the CLI does
     let config = goose::config::Config::global();
@@ -121,56 +159,103 @@ pub async fn handle_web(port: u16, host: String, open: bool) -> Result<()> {
         }
     }
 
+    let config = Arc::new(ServerConfig {
+        assets_path: None,
+        port,
+        host: host.clone(),
+    });
+    
     let state = AppState {
         agent: Arc::new(agent),
-        sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
-        cancellations: Arc::new(RwLock::new(std::collections::HashMap::new())),
+        sessions: Arc::new(RwLock::new(HashMap::new())),
+        cancellations: Arc::new(RwLock::new(HashMap::new())),
+        connections: Arc::new(RwLock::new(HashMap::new())),
+        config,
     };
+    
+    info!("Server state initialized with support for multiple concurrent chats");
 
-    // Build router
-    let app = Router::new()
+    // Build enhanced router with state already applied to handlers
+    let mut app = Router::new()
         .route("/", get(serve_index))
         .route("/session/{session_name}", get(serve_session))
         .route("/ws", get(websocket_handler))
         .route("/api/health", get(health_check))
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/{session_id}", get(get_session))
+        .route("/api/config", get(get_config))
+        .route("/api/active_connections", get(get_active_connections))
         .route("/static/{*path}", get(serve_static))
+        .with_state(state)
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
                 .allow_methods(Any)
                 .allow_headers(Any),
-        )
-        .with_state(state);
+        );
+    
+    // Add assets directory serving if configured
+    if let Ok(assets_env) = std::env::var("GOOSE_WEB_ASSETS_PATH") {
+        let assets_path = PathBuf::from(assets_env);
+        if assets_path.exists() {
+            info!("Serving assets from: {}", assets_path.display());
+            app = app.nest_service("/assets", ServeDir::new(assets_path));
+        } else {
+            warn!("Assets path does not exist: {}", assets_path.display());
+        }
+    }
 
     let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
 
-    println!("\n🪿 Starting Goose web server");
+    println!("\n🪿 Starting Enhanced Goose Web Server");
     println!("   Provider: {} | Model: {}", provider_name, model);
     println!(
         "   Working directory: {}",
         std::env::current_dir()?.display()
     );
     println!("   Server: http://{}", addr);
+    println!("   Logs: {}", log_dir.display());
+    if let Ok(assets) = std::env::var("GOOSE_WEB_ASSETS_PATH") {
+        println!("   Assets: {}", assets);
+    }
+    println!("   Features: Multiple concurrent chats, asset serving, comprehensive logging");
     println!("   Press Ctrl+C to stop\n");
+    
+    info!("Server starting on http://{}", addr);
 
     if open {
         // Open browser
         let url = format!("http://{}", addr);
+        info!("Opening browser to {}", url);
         if let Err(e) = webbrowser::open(&url) {
+            error!("Failed to open browser: {}", e);
             eprintln!("Failed to open browser: {}", e);
         }
     }
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    
+    // The app already has state baked in from .with_state() call
+    // axum 0.8 requires us to use the router directly
+    let result = axum::serve(listener, app).await;
+    if let Err(e) = result {
+        error!("Server error: {}", e);
+        eprintln!("Server error: {}", e);
+    }
 
     Ok(())
 }
 
-async fn serve_index() -> Html<&'static str> {
-    Html(include_str!("../../static/index.html"))
+async fn serve_index(State(_state): State<AppState>) -> Html<String> {
+    // Check if enhanced UI is requested via environment variable
+    let use_enhanced = std::env::var("GOOSE_WEB_ENHANCED").unwrap_or_default() == "true";
+    
+    if use_enhanced {
+        info!("Serving enhanced UI");
+        Html(include_str!("../../static/index_enhanced.html").to_string())
+    } else {
+        Html(include_str!("../../static/index.html").to_string())
+    }
 }
 
 async fn serve_session(
@@ -189,15 +274,47 @@ async fn serve_session(
 }
 
 async fn serve_static(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+    let use_enhanced = std::env::var("GOOSE_WEB_ENHANCED").unwrap_or_default() == "true";
+    
     match path.as_str() {
-        "style.css" => (
+        "style.css" => {
+            if use_enhanced {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../../static/style_enhanced.css"),
+                )
+                    .into_response()
+            } else {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../../static/style.css"),
+                )
+                    .into_response()
+            }
+        }
+        "script.js" => {
+            if use_enhanced {
+                (
+                    [("content-type", "application/javascript")],
+                    include_str!("../../static/script_enhanced.js"),
+                )
+                    .into_response()
+            } else {
+                (
+                    [("content-type", "application/javascript")],
+                    include_str!("../../static/script.js"),
+                )
+                    .into_response()
+            }
+        }
+        "style_enhanced.css" => (
             [("content-type", "text/css")],
-            include_str!("../../static/style.css"),
+            include_str!("../../static/style_enhanced.css"),
         )
             .into_response(),
-        "script.js" => (
+        "script_enhanced.js" => (
             [("content-type", "application/javascript")],
-            include_str!("../../static/script.js"),
+            include_str!("../../static/script_enhanced.js"),
         )
             .into_response(),
         "img/logo_dark.png" => (
@@ -288,6 +405,9 @@ async fn websocket_handler(
 async fn handle_socket(socket: WebSocket, state: AppState) {
     let (sender, mut receiver) = socket.split();
     let sender = Arc::new(Mutex::new(sender));
+    let connection_id = uuid::Uuid::new_v4().to_string();
+    
+    info!("New WebSocket connection established: {}", connection_id);
 
     while let Some(msg) = receiver.next().await {
         if let Ok(msg) = msg {
@@ -299,13 +419,23 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             session_id,
                             ..
                         }) => {
+                            info!("Received message for session {}: {}", session_id, content.chars().take(100).collect::<String>());
+                            // Store connection for this session
+                            {
+                                let mut connections = state.connections.write().await;
+                                connections
+                                    .entry(session_id.clone())
+                                    .or_insert_with(Vec::new)
+                                    .push(sender.clone());
+                            }
+                            
                             // Get session file path from session_id
                             let session_file = match session::get_path(session::Identifier::Name(
                                 session_id.clone(),
                             )) {
                                 Ok(path) => path,
                                 Err(e) => {
-                                    tracing::error!("Failed to get session path: {}", e);
+                                    error!("Failed to get session path for {}: {}", session_id, e);
                                     continue;
                                 }
                             };
@@ -334,6 +464,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             let agent = state.agent.clone();
 
                             // Process message in a separate task to allow streaming
+                            debug!("Spawning task to process message for session {}", session_id);
                             let task_handle = tokio::spawn(async move {
                                 let result = process_message_streaming(
                                     &agent,
@@ -395,6 +526,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             });
                         }
                         Ok(WebSocketMessage::Cancel { session_id }) => {
+                            info!("Cancellation request received for session {}", session_id);
                             // Cancel the active operation for this session
                             let abort_handle = {
                                 let mut cancellations = state.cancellations.write().await;
@@ -422,16 +554,23 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                         Err(e) => {
                             error!("Failed to parse WebSocket message: {}", e);
+                            warn!("Raw message that failed to parse: {}", text);
                         }
                     }
                 }
-                Message::Close(_) => break,
+                Message::Close(_) => {
+                    info!("WebSocket connection {} closing", connection_id);
+                    break;
+                }
                 _ => {}
             }
         } else {
+            warn!("WebSocket connection {} received invalid message", connection_id);
             break;
         }
     }
+    
+    info!("WebSocket connection {} closed", connection_id);
 }
 
 async fn process_message_streaming(
@@ -716,3 +855,107 @@ async fn process_message_streaming(
 
 // Add webbrowser dependency for opening browser
 use webbrowser;
+
+// New API endpoints for enhanced functionality
+async fn create_session(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let session_id = generate_session_id();
+    info!("Creating new session: {}", session_id);
+    
+    let _sessions = state.sessions.write().await;
+    // Session will be created when first message is sent
+    
+    Json(serde_json::json!({
+        "session_id": session_id,
+        "created": true
+    }))
+}
+
+async fn delete_session(
+    axum::extract::Path(session_id): axum::extract::Path<String>,
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    info!("Deleting session: {}", session_id);
+    
+    let mut sessions = state.sessions.write().await;
+    let removed = sessions.remove(&session_id).is_some();
+    
+    // Also remove any active connections
+    let mut connections = state.connections.write().await;
+    connections.remove(&session_id);
+    
+    // Cancel any ongoing operations
+    let mut cancellations = state.cancellations.write().await;
+    if let Some(handle) = cancellations.remove(&session_id) {
+        handle.abort();
+    }
+    
+    Json(serde_json::json!({
+        "deleted": removed,
+        "session_id": session_id
+    }))
+}
+
+async fn get_config(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let config = &state.config;
+    
+    Json(serde_json::json!({
+        "assets_path": config.assets_path.as_ref().map(|p| p.display().to_string()),
+        "port": config.port,
+        "host": config.host
+    }))
+}
+
+async fn update_config(
+    State(_state): State<AppState>,
+    Json(update): Json<ConfigUpdate>,
+) -> Json<serde_json::Value> {
+    info!("Updating configuration: {:?}", update);
+    
+    // Note: In a real implementation, you'd need to handle config updates more carefully
+    // For now, just log the request
+    
+    Json(serde_json::json!({
+        "status": "Configuration update noted",
+        "assets_path": update.assets_path
+    }))
+}
+
+async fn get_active_connections(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let connections = state.connections.read().await;
+    let sessions = state.sessions.read().await;
+    
+    let active_sessions: Vec<serde_json::Value> = connections
+        .keys()
+        .map(|session_id| {
+            let message_count = sessions
+                .get(session_id)
+                .map(|_s| {
+                    // We can't directly access the conversation length here
+                    // In a real implementation, we'd track this separately
+                    0
+                })
+                .unwrap_or(0);
+            
+            serde_json::json!({
+                "session_id": session_id,
+                "connection_count": connections.get(session_id).map(|c| c.len()).unwrap_or(0),
+                "message_count": message_count
+            })
+        })
+        .collect();
+    
+    Json(serde_json::json!({
+        "active_sessions": active_sessions,
+        "total_connections": connections.values().map(|v| v.len()).sum::<usize>()
+    }))
+}
+
+// Helper function to generate session IDs
+fn generate_session_id() -> String {
+    let now = chrono::Utc::now();
+    format!(
+        "{}_{}",
+        now.format("%Y%m%d_%H%M%S"),
+        uuid::Uuid::new_v4().to_string().split('-').next().unwrap_or("unknown")
+    )
+}

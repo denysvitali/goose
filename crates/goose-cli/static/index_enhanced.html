@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Goose Chat - Enhanced</title>
+    <link rel="stylesheet" href="/static/style_enhanced.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h2>Goose Sessions</h2>
+                <button id="new-session-btn" class="new-session-btn">+ New Chat</button>
+            </div>
+            <div class="session-list" id="session-list">
+                <!-- Sessions will be dynamically added here -->
+            </div>
+            <div class="sidebar-footer">
+                <button id="settings-btn" class="settings-btn">⚙️ Settings</button>
+                <div class="connection-indicator" id="connection-indicator">
+                    <span class="status-dot"></span>
+                    <span class="status-text">Disconnected</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Chat Area -->
+        <main class="main-content">
+            <header class="chat-header">
+                <h1 id="session-title">Select or create a session</h1>
+                <div class="header-controls">
+                    <button id="export-btn" class="icon-btn" title="Export chat">📥</button>
+                    <button id="clear-btn" class="icon-btn" title="Clear messages">🗑️</button>
+                    <button id="info-btn" class="icon-btn" title="Session info">ℹ️</button>
+                </div>
+            </header>
+
+            <div class="chat-container" id="chat-container">
+                <div class="messages" id="messages">
+                    <div class="welcome-message">
+                        <h2>Welcome to Enhanced Goose!</h2>
+                        <p>Create a new chat session or select an existing one to begin.</p>
+                        <div class="feature-list">
+                            <div class="feature-item">✨ Multiple concurrent chats</div>
+                            <div class="feature-item">📁 Asset folder configuration</div>
+                            <div class="feature-item">📊 Comprehensive logging</div>
+                            <div class="feature-item">🔄 Real-time synchronization</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-container">
+                    <div class="input-toolbar">
+                        <button class="toolbar-btn" id="attach-btn" title="Attach file">📎</button>
+                        <button class="toolbar-btn" id="code-btn" title="Insert code block">{'</>'}</button>
+                    </div>
+                    <textarea
+                        id="message-input"
+                        placeholder="Type your message here... (Shift+Enter for new line)"
+                        rows="3"
+                        disabled
+                    ></textarea>
+                    <button id="send-button" type="button" disabled>Send</button>
+                </div>
+            </div>
+        </main>
+
+        <!-- Settings Modal -->
+        <div id="settings-modal" class="modal hidden">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2>Settings</h2>
+                    <button class="close-btn" id="close-settings">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div class="setting-group">
+                        <label for="assets-path">Assets Folder Path:</label>
+                        <input type="text" id="assets-path" placeholder="/path/to/assets">
+                        <small>Specify a folder on the filesystem for serving static assets</small>
+                    </div>
+                    <div class="setting-group">
+                        <label for="theme-select">Theme:</label>
+                        <select id="theme-select">
+                            <option value="light">Light</option>
+                            <option value="dark">Dark</option>
+                            <option value="auto">Auto</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="log-level">Log Level:</label>
+                        <select id="log-level">
+                            <option value="error">Error</option>
+                            <option value="warn">Warning</option>
+                            <option value="info">Info</option>
+                            <option value="debug">Debug</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label>
+                            <input type="checkbox" id="enable-notifications">
+                            Enable desktop notifications
+                        </label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button id="save-settings" class="primary-btn">Save Settings</button>
+                    <button id="cancel-settings" class="secondary-btn">Cancel</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Session Info Modal -->
+        <div id="info-modal" class="modal hidden">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2>Session Information</h2>
+                    <button class="close-btn" id="close-info">&times;</button>
+                </div>
+                <div class="modal-body" id="session-info-content">
+                    <!-- Session info will be dynamically added here -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Server Logs Panel -->
+        <div id="logs-panel" class="logs-panel hidden">
+            <div class="logs-header">
+                <h3>Server Logs</h3>
+                <div class="logs-controls">
+                    <select id="log-filter">
+                        <option value="all">All</option>
+                        <option value="error">Errors</option>
+                        <option value="warn">Warnings</option>
+                        <option value="info">Info</option>
+                        <option value="debug">Debug</option>
+                    </select>
+                    <button id="clear-logs" class="icon-btn">Clear</button>
+                    <button id="toggle-logs" class="icon-btn">📊</button>
+                </div>
+            </div>
+            <div class="logs-content" id="logs-content">
+                <!-- Logs will be dynamically added here -->
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/script_enhanced.js"></script>
+</body>
+</html>
